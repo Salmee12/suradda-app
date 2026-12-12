@@ -1,9 +1,12 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:just_audio_background/just_audio_background.dart';
 import 'package:media_store_plus/media_store_plus.dart';
+import 'package:suradda_app/services/karaoke/kararoke_notification_service.dart';
 import 'app.dart';
 import 'di/locator.dart';
+import 'presentation/viewmodels/karaoke_viewmodel.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -23,6 +26,8 @@ Future<void> main() async {
   }
 
   setupLocator();
+  await locator<KaraokeNotificationService>().init();
+  unawaited(locator<KaraokeViewModel>().resumeOnLaunch());
 
   // MediaStore is Android-specific. Guard against Web and other platforms.
   if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {

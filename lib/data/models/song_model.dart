@@ -8,6 +8,10 @@ class SongModel implements PlayableTrack {
   final String songName;
   @override
   final String hexCode;
+  final int? durationSeconds;
+  final String? vocalsUrl;
+  final String? instrumentalUrl;
+  final String stemStatus;
 
   SongModel({
     required this.id,
@@ -16,9 +20,14 @@ class SongModel implements PlayableTrack {
     required this.artist,
     required this.songName,
     required this.hexCode,
+    this.durationSeconds,
+    this.vocalsUrl,
+    this.instrumentalUrl,
+    this.stemStatus = 'none',
   });
 
   factory SongModel.fromJson(Map<String, dynamic> json) {
+    final rawDuration = json['duration_seconds'];
     return SongModel(
       id: json['id'],
       songUrl: json['song_url'],
@@ -26,6 +35,12 @@ class SongModel implements PlayableTrack {
       artist: json['artist'],
       songName: json['song_name'],
       hexCode: json['hex_code'],
+      durationSeconds: rawDuration is int
+          ? rawDuration
+          : (rawDuration is num ? rawDuration.round() : null),
+      vocalsUrl: json['vocals_url'] as String?,
+      instrumentalUrl: json['instrumental_url'] as String?,
+      stemStatus: json['stem_status'] as String? ?? 'none',
     );
   }
 

@@ -12,6 +12,7 @@ import 'presentation/views/root/root_shell.dart';
 import 'presentation/views/auth/phone_login_page.dart';
 import 'presentation/views/auth/subscription_expired_page.dart';
 import 'services/audio/playback_service.dart';
+import 'presentation/viewmodels/karaoke_viewmodel.dart';
 
 class SurAddaApp extends StatelessWidget {
   const SurAddaApp({super.key});
@@ -27,6 +28,7 @@ class SurAddaApp extends StatelessWidget {
         ChangeNotifierProvider<OnlineRoomViewModel>.value(value: locator<OnlineRoomViewModel>()),
         ChangeNotifierProvider<HotspotRoomViewModel>.value(value: locator<HotspotRoomViewModel>()),
         ChangeNotifierProvider<LocalStreamHostService>.value(value: locator<LocalStreamHostService>()),
+        ChangeNotifierProvider<KaraokeViewModel>.value(value: locator<KaraokeViewModel>()),
 
       ],
       child: MaterialApp(
@@ -51,13 +53,13 @@ class AuthGate extends StatelessWidget {
         switch (authVM.status) {
           case AuthStatus.authenticated:
             return const RootShell();
-          // Signed in but not paying. Kept separate from unauthenticated so the
-          // user gets an explanation and a way back in, instead of silently
-          // landing on the phone screen as though the session had died.
+        // Signed in but not paying. Kept separate from unauthenticated so the
+        // user gets an explanation and a way back in, instead of silently
+        // landing on the phone screen as though the session had died.
           case AuthStatus.subscriptionExpired:
             return const SubscriptionExpiredPage();
           case AuthStatus.unauthenticated:
-            //return const PhoneLoginPage();
+            // return const PhoneLoginPage();
             return const LoginPage();
           case AuthStatus.unknown:
             return const Scaffold(

@@ -21,8 +21,9 @@ class LibraryViewModel extends ChangeNotifier {
 
   bool _disposed = false; // NEW
 
-  /// What the Cloud tab renders. Either the whole catalogue or the current
-  /// server-side search result — never a client-side filter of some older list.
+  /// What the Cloud tab renders. Either the pages of the catalogue loaded so
+  /// far or the current server-side search result — never a client-side filter
+  /// of some older list.
   List<SongModel> cloudSongs = [];
   List<LocalSongModel> localSongs = [];
   bool isLoading = false;
@@ -30,15 +31,43 @@ class LibraryViewModel extends ChangeNotifier {
   String? errorMessage;
   String? localErrorMessage;
 
+  // --- Cloud pagination & cache ---------------------------------------------
+  //
+  // The catalogue and every search are fetched [_pageSize] rows at a time and
+  // kept in memory. Nothing goes back to GET /songs/list for page one again
+  // unless the user pulls to refresh (see [refresh]).
+
+  static const _pageSize = 20;
+
+  /// True once the first catalogue page has arrived at least once.
+  bool _catalogueLoaded = false;
+
+  /// A full page came back, so there may be more behind it.
+  bool _catalogueHasMore = false;
+
+  bool _isLoadingMore = false;
+
+  /// Key of the result set whose last "load more" failed. Stops the list from
+  /// retrying a failing request in a loop; the user taps Retry instead.
+  String? _loadMoreFailedKey;
+
+  /// Search results already fetched, keyed by field + lowercased term.
+  /// Repeating a search (or clearing back to one) costs no request.
+  final Map<String, _SearchEntry> _searchCache = {};
+
+  String _keyFor(String q, SongSearchField f) =>
+      q.isEmpty ? '' : '${f.name}|${q.toLowerCase()}';
+  String get _currentKey => _keyFor(_searchQuery, _searchField);
+
   // --- Cloud search ---------------------------------------------------------
   //
   // The catalogue is paged and lives in Postgres, so a search has to be a query
   // parameter: filtering whatever happened to be loaded would hide every match
   // the app had not paged in yet, which is exactly the bug this replaces.
 
-  /// The last unfiltered catalogue. Kept so clearing the search box is instant
-  /// instead of another round trip, and so a failed search can fall back to
-  /// something real rather than an empty screen.
+  /// The loaded part of the unfiltered catalogue. Kept so clearing the search
+  /// box is instant instead of another round trip, and so a failed search can
+  /// fall back to something real rather than an empty screen.
   List<SongModel> _catalogue = [];
 
   String _searchQuery = '';
@@ -72,6 +101,17 @@ class LibraryViewModel extends ChangeNotifier {
   /// True when the list on screen is a filtered result set, not the catalogue.
   bool get isSearchActive => _searchQuery.isNotEmpty;
 
+  bool get isLoadingMore => _isLoadingMore;
+
+  /// True when the last attempt to fetch the next page of the current result
+  /// set failed and the user has not retried yet.
+  bool get loadMoreFailed => _loadMoreFailedKey == _currentKey;
+
+  /// More pages may exist for the result set on screen.
+  bool get hasMore => isSearchActive
+      ? (_searchCache[_currentKey]?.hasMore ?? false)
+      : _catalogueHasMore;
+
   Future<void> loadLocalSongs() async {
     isLoadingLocal = true;
     localErrorMessage = null;
@@ -88,24 +128,99 @@ class LibraryViewModel extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
-  /// Loads the full catalogue. Used on first open and by the Retry button.
-  Future<void> loadCloudSongs() async {
-    isLoading = true;
+  /// First page of the catalogue. Used on first open and by the Retry button.
+  /// Does nothing if the catalogue is already loaded, unless [refresh] is true.
+  Future<void> loadCloudSongs({bool refresh = false}) async {
+    if (isLoading && !refresh) return;
+    if (_catalogueLoaded && !refresh) {
+      if (_searchQuery.isEmpty) {
+        cloudSongs = _catalogue;
+        notifyListeners();
+      }
+      return;
+    }
+
+    // Only a first load blanks the tab; a refresh keeps the list on screen.
+    final firstLoad = _catalogue.isEmpty;
+    if (firstLoad) isLoading = true;
     errorMessage = null;
+    _loadMoreFailedKey = null;
     notifyListeners();
     try {
-      final songs = await songRepository.getAllCloudSongs();
+      final page = await songRepository.getCloudSongs(limit: _pageSize);
       if (_disposed) return; // NEW — bail before touching state/notifyListeners
-      _catalogue = songs;
+      _catalogue = page;
+      _catalogueHasMore = page.length == _pageSize;
+      _catalogueLoaded = true;
       // A search may have been started while this was in flight; if so it owns
-      // the list and must not be overwritten by the full catalogue.
-      if (_searchQuery.isEmpty) cloudSongs = songs;
+      // the list and must not be overwritten by the catalogue.
+      if (_searchQuery.isEmpty) cloudSongs = page;
     } catch (e) {
       if (_disposed) return; // NEW
-      errorMessage = 'Failed to load songs. Please try again.';
+      if (firstLoad) {
+        errorMessage = 'Failed to load songs. Please try again.';
+      } else {
+        _searchError = 'Could not refresh. Check your connection.';
+      }
     }
     isLoading = false;
     if (!_disposed) notifyListeners(); // NEW guard
+  }
+
+  /// Fetches the next page of whatever the tab is showing — the catalogue or
+  /// the current search. Called by the list's loader row.
+  Future<void> loadMore({bool retry = false}) async {
+    if (_isLoadingMore || _isSearching || isLoading || !hasMore) return;
+    if (loadMoreFailed && !retry) return; // don't loop on a failing request
+
+    final query = _searchQuery;
+    final key = _currentKey;
+    final field = _searchField;
+    final entry = query.isEmpty ? null : _searchCache[key];
+    final current = entry?.songs ?? _catalogue;
+
+    _isLoadingMore = true;
+    _loadMoreFailedKey = null;
+    notifyListeners();
+    try {
+      final page = await songRepository.getCloudSongs(
+        query: query,
+        field: field,
+        limit: _pageSize,
+        offset: current.length,
+      );
+      if (_disposed) return;
+      final more = page.length == _pageSize;
+      if (entry == null) {
+        _catalogue = [..._catalogue, ...page];
+        _catalogueHasMore = more;
+      } else {
+        entry.songs = [...entry.songs, ...page];
+        entry.hasMore = more;
+      }
+      // Only touch the visible list if the user is still on this result set.
+      if (key == _currentKey) {
+        cloudSongs = entry?.songs ?? _catalogue;
+      }
+    } catch (e) {
+      if (_disposed) return;
+      _loadMoreFailedKey = key;
+    }
+    _isLoadingMore = false;
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Pull-to-refresh: the only thing (besides first load) that hits the server
+  /// for page one again.
+  Future<void> refresh() async {
+    _searchCache.clear();
+    _loadMoreFailedKey = null;
+    if (_searchQuery.isEmpty) {
+      await loadCloudSongs(refresh: true);
+    } else {
+      _catalogueLoaded = false; // refetched when the box is cleared
+      await _runSearch(_searchQuery, force: true);
+    }
   }
 
   // same pattern for loadLocalSongs() — add the `if (_disposed) return;` checks
@@ -129,7 +244,7 @@ class LibraryViewModel extends ChangeNotifier {
       notifyListeners();
       // Nothing cached to restore — the first load must have failed or not
       // finished. Refetch rather than leave the tab empty with no search term.
-      if (_catalogue.isEmpty) unawaited(loadCloudSongs());
+      if (!_catalogueLoaded) unawaited(loadCloudSongs());
       return;
     }
 
@@ -150,7 +265,22 @@ class LibraryViewModel extends ChangeNotifier {
     await _runSearch(_searchQuery);
   }
 
-  Future<void> _runSearch(String query) async {
+  /// Runs a search for [query]. Served from [_searchCache] when this exact
+  /// field + term was fetched before, unless [force] is true.
+  Future<void> _runSearch(String query, {bool force = false}) async {
+    final field = _searchField;
+    final key = _keyFor(query, field);
+
+    final cached = force ? null : _searchCache[key];
+    if (cached != null) {
+      _searchRequestId++; // invalidate anything in flight
+      _isSearching = false;
+      _searchError = null;
+      cloudSongs = cached.songs;
+      notifyListeners();
+      return;
+    }
+
     final requestId = ++_searchRequestId;
     _isSearching = true;
     notifyListeners();
@@ -158,13 +288,16 @@ class LibraryViewModel extends ChangeNotifier {
     try {
       final results = await songRepository.getCloudSongs(
         query: query,
-        field: _searchField,
+        field: field,
+        limit: _pageSize,
       );
       // A newer search has already started; this answer is about a query the
       // user has moved on from.
       if (_disposed || requestId != _searchRequestId) return;
+      _searchCache[key] = _SearchEntry(results, results.length == _pageSize);
       cloudSongs = results;
       _searchError = null;
+      _loadMoreFailedKey = null;
     } catch (e) {
       if (_disposed || requestId != _searchRequestId) return;
       // Hold on to the previous results: showing "couldn't search" over the
@@ -176,11 +309,14 @@ class LibraryViewModel extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
-  /// Retry button for a failed search.
+  /// Retry button for a failed search (or a failed pull-to-refresh).
   Future<void> retrySearch() async {
-    if (_searchQuery.isEmpty) return;
     _debounce?.cancel();
-    await _runSearch(_searchQuery);
+    if (_searchQuery.isEmpty) {
+      await refresh();
+      return;
+    }
+    await _runSearch(_searchQuery, force: true);
   }
 
   Future<void> playSong(SongModel song) => playbackService.playSong(song, queue: cloudSongs);
@@ -237,4 +373,12 @@ class LibraryViewModel extends ChangeNotifier {
     _debounce = null;
     super.dispose();
   }
+}
+
+/// One cached search: the rows fetched so far and whether a further page may
+/// exist.
+class _SearchEntry {
+  _SearchEntry(this.songs, this.hasMore);
+  List<SongModel> songs;
+  bool hasMore;
 }

@@ -49,6 +49,8 @@ dependencies:
   cupertino_icons: ^1.0.8
   just_audio_background: ^0.0.1-beta.17
   http: ^1.6.0
+  # pubspec.yaml dependencies:
+  flutter_local_notifications: ^17.2.3
 
 dev_dependencies:
   flutter_test:

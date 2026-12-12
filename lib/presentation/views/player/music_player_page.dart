@@ -1,8 +1,14 @@
+import 'dart:async';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:provider/provider.dart';
 import '../../../core/utils/color_utils.dart';
+import '../../../data/models/song_model.dart';
+import '../../widgets/karaoke_sheet.dart';
+import '../../../data/repositories/song_repository.dart';
+import '../../../di/locator.dart';
 import '../../../services/audio/playback_service.dart';
 import '../../viewmodels/online_room_viewmodel.dart';
 import '../../viewmodels/hotspot_room_viewmodel.dart';
@@ -163,6 +169,17 @@ class MusicPlayerPage extends StatelessWidget {
                         ),
                       ],
                     ),
+                    if (song is SongModel && !inAnyParty) ...[
+                      const SizedBox(height: 12),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton.icon(
+                          onPressed: () => showKaraokeSheet(context, song),
+                          icon: const Icon(Icons.auto_awesome, color: Colors.white),
+                          label: const Text('Make karaoke', style: TextStyle(color: Colors.white)),
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 20),
                     StreamBuilder<Duration?>(
                       stream: playback.durationStream,

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../widgets/karaoke_slab.dart';
 import '../library/library_page.dart';
 import '../room/room_home_page.dart';
 import '../radio/radio_page.dart';
@@ -47,6 +48,7 @@ class _RootShellState extends State<RootShell> {
       bottomNavigationBar: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
+          const KaraokeSlab(), // karaoke status + progress
           const MusicSlab(),
           AppBottomNavBar(
             currentIndex: _index,

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:flutter/widgets.dart';
 import '../../data/models/participant_model.dart';
@@ -10,6 +11,36 @@ import '../../services/streaming/online_room_socket_service.dart';
 import '../../services/audio/playback_service.dart';
 import '../../services/auth/token_storage_service.dart';
 import 'room_connection.dart';
+
+class ReactionEvent {
+  final String kind;
+  final String userId;
+  final String username;
+  final int? count;
+
+  ReactionEvent({
+    required this.kind,
+    required this.userId,
+    required this.username,
+    this.count,
+  });
+}
+
+String? userIdFromAccessToken(String token) {
+  try {
+    final parts = token.split('.');
+    if (parts.length < 2) return null;
+    var payload = parts[1];
+    final mod = payload.length % 4;
+    if (mod != 0) payload += '=' * (4 - mod);
+    final decoded = jsonDecode(utf8.decode(base64Url.decode(payload)));
+    if (decoded is! Map) return null;
+    final sub = decoded['sub'];
+    return sub?.toString();
+  } catch (_) {
+    return null;
+  }
+}
 
 class OnlineRoomViewModel extends ChangeNotifier with WidgetsBindingObserver {
   final RoomRepository roomRepository;
@@ -37,6 +68,16 @@ class OnlineRoomViewModel extends ChangeNotifier with WidgetsBindingObserver {
   bool isLoading = false;
   String? errorMessage;
   Timer? _syncTimer;
+  Timer? _emojiCooldownTimer;
+  final StreamController<ReactionEvent> _reactions =
+  StreamController<ReactionEvent>.broadcast();
+
+  Stream<ReactionEvent> get reactions => _reactions.stream;
+
+  String? currentUserId;
+  int changeRequestCount = 0;
+  bool changeRequestPending = false;
+  bool emojiCoolingDown = false;
 
   /// Live socket state. The UI reads this instead of assuming that a non-null
   /// [room] means the user is still in the party.
@@ -97,7 +138,7 @@ class OnlineRoomViewModel extends ChangeNotifier with WidgetsBindingObserver {
     if (!ok) {
       connection = RoomConnection.disconnected;
       errorMessage =
-          'You are in the party but the live connection failed. Tap Reconnect.';
+      'You are in the party but the live connection failed. Tap Reconnect.';
       notifyListeners();
     }
   }
@@ -112,6 +153,7 @@ class OnlineRoomViewModel extends ChangeNotifier with WidgetsBindingObserver {
       notifyListeners();
       return false;
     }
+    currentUserId = userIdFromAccessToken(token);
 
     if (room == null) {
       debugPrint('WS Connection Aborted: Room object is null');
@@ -150,6 +192,7 @@ class OnlineRoomViewModel extends ChangeNotifier with WidgetsBindingObserver {
 
         final song = playbackService.currentSong;
         if (song != null && song.trackId != room?.currentSongId) {
+          _resetChangeRequests();
           socketService.sendPlay(songId: song.trackId, positionMs: 0);
           room = room?.copyWith(currentSongId: song.trackId, isPlaying: true, currentPositionMs: 0);
           notifyListeners();
@@ -188,7 +231,7 @@ class OnlineRoomViewModel extends ChangeNotifier with WidgetsBindingObserver {
     final delay = Duration(seconds: 2 << _retryAttempt);
     _retryAttempt++;
     debugPrint('Retrying party socket in ${delay.inSeconds}s (attempt $_retryAttempt)');
-      _retryTimer = Timer(delay, () async {
+    _retryTimer = Timer(delay, () async {
       if (room == null) return;
       final ok = await _connectSocket();
       if (ok) return;
@@ -245,6 +288,14 @@ class OnlineRoomViewModel extends ChangeNotifier with WidgetsBindingObserver {
         final positionMs = data['position_ms'] as int?;
         final songId = data['song_id'] as String?;
 
+        // Seek carries no song id. Only a play of a different song clears votes.
+        if (type == 'play' &&
+            songId != null &&
+            songId.isNotEmpty &&
+            songId != room?.currentSongId) {
+          _resetChangeRequests();
+        }
+
         if (positionMs != null) {
           room = room?.copyWith(
             currentPositionMs: positionMs,
@@ -276,7 +327,31 @@ class OnlineRoomViewModel extends ChangeNotifier with WidgetsBindingObserver {
         if (count != null) {
           room = room?.copyWith(participantCount: count);
         }
+        _applyChangeSnapshot(data);
         notifyListeners();
+        break;
+      case 'reaction':
+        final kind = data['kind'] as String?;
+        if (kind == null || kind.isEmpty) break;
+        final userId = data['user_id']?.toString() ?? '';
+        final username = data['username'] as String? ?? '';
+        final rawCount = data['count'];
+        final countValue = rawCount is int ? rawCount : null;
+        if (kind == 'change') {
+          if (countValue != null) changeRequestCount = countValue;
+          if (userId.isNotEmpty && userId == currentUserId) {
+            changeRequestPending = true;
+          }
+          notifyListeners();
+        }
+        if (!_reactions.isClosed) {
+          _reactions.add(ReactionEvent(
+            kind: kind,
+            userId: userId,
+            username: username,
+            count: countValue,
+          ));
+        }
         break;
       case 'room_closed':
         _handleRoomClosed();
@@ -296,6 +371,47 @@ class OnlineRoomViewModel extends ChangeNotifier with WidgetsBindingObserver {
     participants = [];
     connection = RoomConnection.idle;
     errorMessage = null;
+    _resetChangeRequests();
+    emojiCoolingDown = false;
+    _emojiCooldownTimer?.cancel();
+  }
+
+  void _applyChangeSnapshot(Map<String, dynamic> data) {
+    final rawCount = data['change_count'];
+    if (rawCount is int) changeRequestCount = rawCount;
+    final rawRequesters = data['change_requesters'];
+    if (rawRequesters is List && currentUserId != null) {
+      changeRequestPending = rawRequesters.map((e) => e.toString()).contains(currentUserId);
+    }
+  }
+
+  void _resetChangeRequests() {
+    changeRequestCount = 0;
+    changeRequestPending = false;
+  }
+
+  /// Emoji reactions are not animated locally; the broadcast is the only source.
+  /// [change] is locked on tap so a double tap cannot send two requests before
+  /// the echo arrives. Button dim / pending state is the sender's instant feedback.
+  void sendReaction(String kind) {
+    if (connection != RoomConnection.connected) return;
+    if (kind == 'change') {
+      if (isHost || changeRequestPending) return;
+      if (room?.currentSongId == null || room!.currentSongId!.isEmpty) return;
+      changeRequestPending = true;
+      socketService.sendReaction(kind);
+      notifyListeners();
+      return;
+    }
+    if (emojiCoolingDown) return;
+    emojiCoolingDown = true;
+    socketService.sendReaction(kind);
+    _emojiCooldownTimer?.cancel();
+    _emojiCooldownTimer = Timer(const Duration(seconds: 1), () {
+      emojiCoolingDown = false;
+      notifyListeners();
+    });
+    notifyListeners();
   }
 
   /// The server ended the party (host left, or the host's grace period expired).
@@ -380,9 +496,9 @@ class OnlineRoomViewModel extends ChangeNotifier with WidgetsBindingObserver {
 
       await playbackService.playSong(song, queue: queue ?? [song]);
 
-      // 3. Broadcast the new track once it's actually loaded and playing
-      socketService.sendPlay(songId: song.id, positionMs: 0);
-      room = room?.copyWith(currentSongId: song.id, isPlaying: true, currentPositionMs: 0);
+      if (song.trackId != room?.currentSongId) _resetChangeRequests();
+      socketService.sendPlay(songId: song.trackId, positionMs: 0);
+      room = room?.copyWith(currentSongId: song.trackId, isPlaying: true, currentPositionMs: 0);
       notifyListeners();
     } finally {
       _isSelectingSong = false;
@@ -395,6 +511,7 @@ class OnlineRoomViewModel extends ChangeNotifier with WidgetsBindingObserver {
     await playbackService.playNext();
     final song = playbackService.currentSong;
     if (song == null) return;
+    if (song.trackId != room?.currentSongId) _resetChangeRequests();
     socketService.sendPlay(songId: song.trackId, positionMs: 0);
     room = room?.copyWith(currentSongId: song.trackId, isPlaying: true, currentPositionMs: 0);
     notifyListeners();
@@ -406,6 +523,7 @@ class OnlineRoomViewModel extends ChangeNotifier with WidgetsBindingObserver {
     await playbackService.playPrevious();
     final song = playbackService.currentSong;
     if (song == null) return;
+    if (song.trackId != room?.currentSongId) _resetChangeRequests();
     socketService.sendPlay(songId: song.trackId, positionMs: 0);
     room = room?.copyWith(currentSongId: song.trackId, isPlaying: true, currentPositionMs: 0);
     notifyListeners();
@@ -469,6 +587,8 @@ class OnlineRoomViewModel extends ChangeNotifier with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _syncTimer?.cancel();
     _retryTimer?.cancel();
+    _emojiCooldownTimer?.cancel();
+    _reactions.close();
     socketService.disconnect();
     super.dispose();
   }

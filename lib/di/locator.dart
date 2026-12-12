@@ -8,6 +8,10 @@ import '../services/audio/local_audio_service.dart';
 import '../services/auth/token_storage_service.dart';
 import '../services/audio/playback_service.dart';
 import '../services/download/song_download_service.dart';
+import '../services/karaoke/karaoke_file_store.dart';
+import '../data/datasources/remote/karaoke_api.dart';
+import '../data/repositories/karaoke_repository.dart';
+import '../presentation/viewmodels/karaoke_viewmodel.dart';
 import '../data/datasources/remote/auth_api.dart';
 import '../data/datasources/remote/song_api.dart';
 import '../data/repositories/auth_repository.dart';
@@ -17,6 +21,7 @@ import '../presentation/viewmodels/library_viewmodel.dart';
 
 import '../data/datasources/remote/room_api.dart';
 import '../data/repositories/room_repository.dart';
+import '../services/karaoke/kararoke_notification_service.dart';
 import '../services/streaming/local_stream_client_service.dart';
 import '../services/streaming/local_stream_host_service.dart';
 import '../services/streaming/online_room_socket_service.dart';
@@ -58,16 +63,27 @@ void setupLocator() {
 
   locator.registerLazySingleton<SongApi>(() => SongApi(locator<Dio>()));
   locator.registerLazySingleton<SongRepository>(() => SongRepository(locator<SongApi>()));
+
+  locator.registerLazySingleton<KaraokeApi>(() => KaraokeApi(locator<Dio>()));
+  locator.registerLazySingleton<KaraokeRepository>(
+          () => KaraokeRepository(locator<KaraokeApi>()));
+  locator.registerLazySingleton<KaraokeFileStore>(() => KaraokeFileStore());
+  locator.registerLazySingleton<KaraokeViewModel>(
+          () => KaraokeViewModel(
+        locator<KaraokeRepository>(),
+        locator<KaraokeFileStore>(),
+      ));
+
   locator.registerLazySingleton<SongDownloadService>(() => SongDownloadService());
   locator.registerFactory<LibraryViewModel>(
-          () => LibraryViewModel(
-        locator<SongRepository>(),
-        locator<LocalAudioService>(),
-        locator<PlaybackService>(),
-        locator<SongDownloadService>(),
-      ),
+        () => LibraryViewModel(
+      locator<SongRepository>(),
+      locator<LocalAudioService>(),
+      locator<PlaybackService>(),
+      locator<SongDownloadService>(),
+    ),
   );
- // locator.registerFactory<LocalStreamHostService>(() => LocalStreamHostService());
+  // locator.registerFactory<LocalStreamHostService>(() => LocalStreamHostService());
   //locator.registerFactory<LocalStreamClientService>(() => LocalStreamClientService());
   locator.registerLazySingleton<RoomApi>(() => RoomApi(locator<Dio>()));
   locator.registerLazySingleton<RoomRepository>(() => RoomRepository(locator<RoomApi>()));
@@ -75,11 +91,11 @@ void setupLocator() {
   locator.registerLazySingleton<OnlineRoomSocketService>(() => OnlineRoomSocketService());
   locator.registerLazySingleton<OnlineRoomViewModel>(
         () => OnlineRoomViewModel(
-             locator<RoomRepository>(),
-             locator<SongRepository>(),
-             locator<OnlineRoomSocketService>(),
-             locator<PlaybackService>(),
-             locator<TokenStorageService>(),
+      locator<RoomRepository>(),
+      locator<SongRepository>(),
+      locator<OnlineRoomSocketService>(),
+      locator<PlaybackService>(),
+      locator<TokenStorageService>(),
     ),
   );
   // Add to your lib/di/locator.dart setup function:
@@ -94,6 +110,9 @@ void setupLocator() {
       playbackService: locator<PlaybackService>(),
       tokenStorage: locator<TokenStorageService>(),
     ),
+  );
+  locator.registerLazySingleton<KaraokeNotificationService>(
+        () => KaraokeNotificationService(),
   );
 
   locator.registerLazySingleton<RadioService>(() => RadioService());

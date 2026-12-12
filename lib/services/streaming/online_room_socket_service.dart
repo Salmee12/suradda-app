@@ -66,7 +66,7 @@ class OnlineRoomSocketService {
     _onDisconnected = onDisconnected;
 
     _subscription = channel.stream.listen(
-      (raw) {
+          (raw) {
         _lastInbound = DateTime.now();
         debugPrint('WS received: $raw');
         try {
@@ -116,6 +116,10 @@ class OnlineRoomSocketService {
 
   void sendSyncPosition({required int positionMs}) {
     _send({'type': 'sync_position', 'position_ms': positionMs});
+  }
+
+  void sendReaction(String kind) {
+    _send({'type': 'reaction', 'kind': kind});
   }
 
   void _send(Map<String, dynamic> message) {
